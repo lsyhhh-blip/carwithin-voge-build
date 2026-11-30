@@ -1,0 +1,134 @@
+name: Build unsigned IPA (CarWithin + VOGE SR250GT Pro 2)
+
+# 触发方式：
+#   1) push 到 main 且改了 workflow 或 voge-port.patch → 自动跑
+#   2) 仓库页 → Actions → 左侧本工作流 → Run workflow → 手动跑
+# 跑完在运行记录页底部 Artifacts 下载 CarWithin-VOGE-SR250-unsigned-ipa.zip，解压得 .ipa，
+# 用全能签 / Sideloadly 之类自己签。
+#
+# 补丁来源：优先用仓库根目录的 voge-port.patch；没有则从 PATCH_URL 下载并校验 sha256。
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build-ipa-sr250.yml'
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: CarWithin 上游提交或分支（默认是已验证过补丁的那次提交）
+        required: false
+        default: cffbf58513558f5ad3976c7497a57d0f3eab1494
+      patch_url:
+        description: VOGE 补丁直链（仓库内没有 voge-port.patch 时才用）
+        required: false
+        default: https://aka.doubaocdn.com/s/GEyyTu7pMC
+      patch_sha256:
+        description: 补丁 sha256（校验用，留空则不校验）
+        required: false
+        default: c98535822722df6b10b6a04e7eb740f4501e4a9b99d4c7bca8070e8925ec69f9
+
+env:
+  DEFAULT_UPSTREAM_REF: cffbf58513558f5ad3976c7497a57d0f3eab1494
+  DEFAULT_PATCH_URL: https://aka.doubaocdn.com/s/GEyyTu7pMC
+  DEFAULT_PATCH_SHA256: c98535822722df6b10b6a04e7eb740f4501e4a9b99d4c7bca8070e8925ec69f9
+
+jobs:
+  build:
+    runs-on: macos-13
+    timeout-minutes: 45
+
+    steps:
+      - name: 取出本仓库
+        uses: actions/checkout@v4
+
+      - name: 记录工具链版本
+        run: |
+          xcodebuild -version
+          sw_vers
+          xcodebuild -showsdks | grep -i iphoneos || true
+
+      - name: 准备补丁
+        run: |
+          set -euo pipefail
+          PATCH_URL="${{ inputs.patch_url }}"
+          EXPECTED="${{ inputs.patch_sha256 }}"
+          PATCH_URL="${PATCH_URL:-$DEFAULT_PATCH_URL}"
+          EXPECTED="${EXPECTED:-$DEFAULT_PATCH_SHA256}"
+          if [ -f voge-port.patch ]; then
+            echo "使用仓库内补丁"
+            cp voge-port.patch "$RUNNER_TEMP/voge-port.patch"
+          else
+            echo "仓库内无补丁，从 $PATCH_URL 下载"
+            curl -fsSL "$PATCH_URL" -o "$RUNNER_TEMP/voge-port.patch"
+          fi
+          if [ -n "$EXPECTED" ] && [ ! -f voge-port.patch ]; then
+            ACTUAL=$(shasum -a 256 "$RUNNER_TEMP/voge-port.patch" | awk '{print $1}')
+            echo "补丁 sha256 = $ACTUAL"
+            [ "$ACTUAL" = "$EXPECTED" ] || { echo "补丁校验失败：内容与预期不一致"; exit 1; }
+          fi
+
+      - name: 拉取上游 CarWithin
+        run: |
+          set -euo pipefail
+          REF="${{ inputs.upstream_ref }}"
+          REF="${REF:-$DEFAULT_UPSTREAM_REF}"
+          git clone https://github.com/xmz28/CarWithin.git upstream
+          cd upstream
+          git checkout "$REF"
+          git log -1 --oneline
+
+      - name: 应用 VOGE 补丁
+        run: |
+          set -euo pipefail
+          git -C upstream apply --verbose "$RUNNER_TEMP/voge-port.patch"
+          git -C upstream status --short
+
+      - name: 编译（关闭代码签名）
+        run: |
+          set -euo pipefail
+          cd upstream
+          xcodebuild \
+            -project TDSCarKit.xcodeproj \
+            -scheme TDSCarKit \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/dd" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS="" \
+            DEVELOPMENT_TEAM="" \
+            build 2>&1 | tee "$RUNNER_TEMP/build.log" | tail -60
+
+      - name: 打包未签名 IPA
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/dd/Build/Products/Release-iphoneos/TDSCarKit.app"
+          if [ ! -d "$APP" ]; then
+            echo "找不到产物：$APP"
+            ls -R "$RUNNER_TEMP/dd/Build/Products" || true
+            exit 1
+          fi
+          rm -rf Payload CarWithin-VOGE-SR250-unsigned.ipa
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry CarWithin-VOGE-SR250-unsigned.ipa Payload
+          ls -lh CarWithin-VOGE-SR250-unsigned.ipa
+
+      - name: 上传 IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: CarWithin-VOGE-SR250-unsigned-ipa
+          path: CarWithin-VOGE-SR250-unsigned.ipa
+          retention-days: 14
+
+      - name: 失败时上传完整编译日志
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: ${{ runner.temp }}/build.log
+          if-no-files-found: ignore
+          retention-days: 7
