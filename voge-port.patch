@@ -598,10 +598,10 @@ index 1179902..4e7d433 100644
              throw TailingError.protocolFailure(CWL("TCP 读取长度异常"))
 diff --git a/App/VogeConnection.swift b/App/VogeConnection.swift
 new file mode 100644
-index 0000000..e2076af
+index 0000000..7918423
 --- /dev/null
 +++ b/App/VogeConnection.swift
-@@ -0,0 +1,616 @@
+@@ -0,0 +1,620 @@
 +import Foundation
 +
 +/// 无极 VOGE DS625X 七寸 TFT 仪表（亿连 EasyConn / PXC + RV 投屏）会话。
@@ -674,6 +674,8 @@ index 0000000..e2076af
 +    private var mediaStarted = false
 +    private var frameRequested = false
 +    private var negotiated = PxcConnection.MediaSize(width: 1024, height: 608, fps: 30)
++    /// 本机希望投给仪表的画面尺寸：仪表要的尺寸不能超过它。
++    private var desiredSize = PxcConnection.MediaSize(width: 1024, height: 608, fps: 30)
 +    private var lastPayload: Data?
 +    private var framesSent = 0
 +    private var polls = 0
@@ -695,6 +697,7 @@ index 0000000..e2076af
 +        self.dashboard = dashboard
 +        self.pixelAlign = max(pixelAlign, 2)
 +        self.negotiated = initialSize
++        self.desiredSize = initialSize
 +        self.identityProvider = identityProvider
 +        self.log = log
 +    }
@@ -1047,10 +1050,11 @@ index 0000000..e2076af
 +            guard (240...1920).contains(deviceWidth), (240...1080).contains(deviceHeight) else {
 +                throw TailingError.protocolFailure(CWL("仪表尺寸超出安全范围：\(deviceWidth)×\(deviceHeight)"))
 +            }
-+            // 按 pixelAlign 对齐：DS625X 走 16（1024×608 本身已对齐），1024×520 走 2 保持原尺寸。
++            // 仪表报的尺寸与车型期望尺寸取小值，再按 pixelAlign 对齐：
++            // DS625X 用 16 对齐（1024×608 本身已对齐），SR250GT Pro 二代用 2 对齐以保住 1024×500。
 +            let mask = pixelAlign - 1
-+            let width = deviceWidth & ~mask
-+            let height = deviceHeight & ~mask
++            let width = min(deviceWidth, desiredSize.width) & ~mask
++            let height = min(deviceHeight, desiredSize.height) & ~mask
 +            var payload = Data()
 +            payload.appendLE(Int32(wantedEncoder == 0 ? 2 : wantedEncoder))
 +            payload.appendLE(UInt16(width))
@@ -1062,7 +1066,7 @@ index 0000000..e2076af
 +            configured = true
 +            condition.broadcast()
 +            condition.unlock()
-+            log("\(dashboard) 仪表要求 \(deviceWidth)×\(deviceHeight) encoder=\(wantedEncoder) 码率=\(bitrate)，回 0x0011 → \(width)×\(height)")
++            log("\(dashboard) 仪表要求 \(deviceWidth)×\(deviceHeight) encoder=\(wantedEncoder) 码率=\(bitrate)，按本机期望 \(desiredSize.width)×\(desiredSize.height) 裁剪后回 0x0011 → \(width)×\(height)")
 +
 +        case Command.mediaHeartbeat:
 +            try socket.write(TailingProtocol.auxiliary(request.command + 1, token: request.token, payload: Data()))
