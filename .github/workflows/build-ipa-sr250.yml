@@ -32,6 +32,8 @@ env:
   DEFAULT_UPSTREAM_REF: cffbf58513558f5ad3976c7497a57d0f3eab1494
   DEFAULT_PATCH_URL: https://aka.doubaocdn.com/s/GEyyTu7pMC
   DEFAULT_PATCH_SHA256: c98535822722df6b10b6a04e7eb740f4501e4a9b99d4c7bca8070e8925ec69f9
+  # 上游公开未签名包（含 MFi 三件套），打包时抽取注入
+  MFI_SOURCE_IPA: https://github.com/xmz28/CarWithin/releases/download/v1.0.6/CarWithin-1.0.6-unsigned.ipa
 
 jobs:
   build:
@@ -115,6 +117,31 @@ jobs:
           mkdir -p Payload
           cp -R "$APP" Payload/
           zip -qry CarWithin-VOGE-SR250-unsigned.ipa Payload
+          ls -lh CarWithin-VOGE-SR250-unsigned.ipa
+
+      - name: 注入 MFi 身份资源
+        run: |
+          set -euo pipefail
+          # 开源上游不含 MFi 身份（授权原因），从上游公开未签名包里取下 certificate.p7b /
+          # leaf.cer / private.x963 补进 Payload，与 v4（能连上仪表的那个包）保持一致。
+          curl -fsSL -o "$RUNNER_TEMP/mfi-source.ipa" "$MFI_SOURCE_IPA"
+          rm -rf "$RUNNER_TEMP/mfi-src" && mkdir -p "$RUNNER_TEMP/mfi-src"
+          unzip -qq "$RUNNER_TEMP/mfi-source.ipa" -d "$RUNNER_TEMP/mfi-src"
+          SRC_APP="$RUNNER_TEMP/mfi-src/Payload/TDSCarKit.app"
+          for f in certificate.p7b leaf.cer private.x963; do
+            if [ ! -f "$SRC_APP/$f" ]; then
+              echo "上游包里没有 $f，MFi 注入失败"
+              exit 1
+            fi
+            cp "$SRC_APP/$f" Payload/TDSCarKit.app/
+            echo "已注入 $f"
+          done
+          rm -f CarWithin-VOGE-SR250-unsigned.ipa
+          zip -qry CarWithin-VOGE-SR250-unsigned.ipa Payload
+          echo "--- MFi 校验 ---"
+          unzip -l CarWithin-VOGE-SR250-unsigned.ipa | grep -E "certificate.p7b|leaf.cer|private.x963"
+          echo "--- 车型校验 ---"
+          strings Payload/TDSCarKit.app/TDSCarKit | grep -c "SR250GT" || true
           ls -lh CarWithin-VOGE-SR250-unsigned.ipa
 
       - name: 上传 IPA
