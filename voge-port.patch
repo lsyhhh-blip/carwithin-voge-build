@@ -1,5 +1,5 @@
 diff --git a/App/CfmotoOutput.swift b/App/CfmotoOutput.swift
-index 2ee0178..20ef85a 100644
+index 2ee0178..99fcda4 100644
 --- a/App/CfmotoOutput.swift
 +++ b/App/CfmotoOutput.swift
 @@ -19,6 +19,10 @@ struct CfmotoProfile: Equatable {
@@ -32,7 +32,7 @@ index 2ee0178..20ef85a 100644
                 onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
 -               requestKeyframe: @escaping () -> Void, onGiveUp: (() -> Void)? = nil) {
 +               requestKeyframe: @escaping () -> Void, onGiveUp: (() -> Void)? = nil,
-+             onNegotiatedSize: ((Int, Int) -> Void)? = nil) {
++               onNegotiatedSize: ((Int, Int) -> Void)? = nil) {
          stop()
          let next = Session(queue: queue, localAddress: localAddress, targetAddress: targetAddress,
                             phone: phone, profile: profile,
@@ -59,7 +59,15 @@ index 2ee0178..20ef85a 100644
          private var decoder: TailingH264Decoder?
          private var encoder: H264Encoder?
          private var scaledBuffer: CVPixelBuffer?
-@@ -119,14 +130,15 @@ final class CfmotoOutput {
+@@ -113,20 +124,22 @@ final class CfmotoOutput {
+ 
+         init(queue: DispatchQueue, localAddress: String, targetAddress: String, phone: TailingPhoneInfo,
+              profile: CfmotoProfile, onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
+-             requestKeyframe: @escaping () -> Void, onGiveUp: (() -> Void)? = nil) {
++             requestKeyframe: @escaping () -> Void, onGiveUp: (() -> Void)? = nil,
++             onNegotiatedSize: ((Int, Int) -> Void)? = nil) {
+             self.queue = queue
+             self.localAddress = localAddress
              self.targetAddress = targetAddress
              self.phone = phone
              self.profile = profile
@@ -77,7 +85,7 @@ index 2ee0178..20ef85a 100644
          }
  
          func start() {
-@@ -137,8 +149,18 @@ final class CfmotoOutput {
+@@ -137,8 +150,18 @@ final class CfmotoOutput {
                  var disconnectedSince: TimeInterval?
                  let maxReconnectDuration: TimeInterval = 180
                  while active {
@@ -98,7 +106,7 @@ index 2ee0178..20ef85a 100644
                      guard installConnection(conn) else { break }
                      do {
                          try conn.start()
-@@ -149,13 +171,14 @@ final class CfmotoOutput {
+@@ -149,13 +172,14 @@ final class CfmotoOutput {
                              encodeHeight = size.height
                              // 极核逻辑：用仪表报的 fps，码率按 2.5 Mbit/s @25 FPS 线性换算。
                              // 例：仪表报 25 → 2.5 Mbit/s，报 30 → 3.0 Mbit/s。
@@ -114,7 +122,7 @@ index 2ee0178..20ef85a 100644
                          report("仪表已连接，等待 CarPlay 画面…")
                          var first = true
                          var nextFrame = ProcessInfo.processInfo.systemUptime
-@@ -197,7 +220,7 @@ final class CfmotoOutput {
+@@ -197,7 +221,7 @@ final class CfmotoOutput {
                          }
                      } catch {
                          if active {
@@ -123,7 +131,7 @@ index 2ee0178..20ef85a 100644
                                  onLog("\(profile.label)输出失败：\(error.localizedDescription)")
                                  break
                              }
-@@ -231,8 +254,8 @@ final class CfmotoOutput {
+@@ -231,8 +255,8 @@ final class CfmotoOutput {
  
          private var active: Bool { lock.withLock { !cancelled } }
  
@@ -134,7 +142,7 @@ index 2ee0178..20ef85a 100644
                  guard !cancelled else { return nil }
                  let old = connection
                  connection = next
-@@ -242,14 +265,14 @@ final class CfmotoOutput {
+@@ -242,14 +266,14 @@ final class CfmotoOutput {
              return active
          }
  
@@ -151,7 +159,7 @@ index 2ee0178..20ef85a 100644
                  let old = connection
                  connection = nil
                  return old
-@@ -267,7 +290,7 @@ final class CfmotoOutput {
+@@ -267,7 +291,7 @@ final class CfmotoOutput {
          }
  
          func cancel() {
