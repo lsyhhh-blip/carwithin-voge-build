@@ -1,5 +1,5 @@
 diff --git a/App/CfmotoOutput.swift b/App/CfmotoOutput.swift
-index 2ee0178..4037f45 100644
+index 2ee0178..965516f 100644
 --- a/App/CfmotoOutput.swift
 +++ b/App/CfmotoOutput.swift
 @@ -19,6 +19,13 @@ struct CfmotoProfile: Equatable {
@@ -11,7 +11,7 @@ index 2ee0178..4037f45 100644
 +    /// VOGE 回给仪表的尺寸是否按 16 对齐。1024×520 这类非 16 倍高的面板要关掉，只做偶数对齐。
 +    var vogeAlign16 = true
 +    /// 仪表自己画在画面之上的底部状态栏（油量/水温那条）占掉的高度。
-+    /// 大于 0 时 CarPlay 显示高度让出这么多，整幅画面贴顶放置，避免 UI 底部被压住。
++    /// 大于 0 时把整幅画面向上平移这么多像素，多出来的底部黑边正好被那条栏盖住。
 +    var vogeBottomReserve = 0
  
      static let fiveInch = CfmotoProfile(width: 800, height: 386, fps: 25, bitrate: 2_500_000, label: "春风 5 寸")
@@ -53,7 +53,7 @@ index 2ee0178..4037f45 100644
          private let lock = NSLock()
          private var cancelled = false
          private var acceptingFrames = true
-@@ -98,7 +112,7 @@ final class CfmotoOutput {
+@@ -98,10 +112,12 @@ final class CfmotoOutput {
          /// 协商前用 profile 的默认值（5 寸 25 FPS / 2.5 Mbit/s），协商后用仪表报的 fps 换算。
          private var effectiveFps: Int
          private var effectiveBitrate: Int
@@ -62,7 +62,12 @@ index 2ee0178..4037f45 100644
          private var decoder: TailingH264Decoder?
          private var encoder: H264Encoder?
          private var scaledBuffer: CVPixelBuffer?
-@@ -113,20 +127,22 @@ final class CfmotoOutput {
++        /// VOGE 整幅上移用的目标缓冲（解码输出是 32BGRA，逐行拷即可，比走 CoreImage 便宜得多）。
++        private var shiftBuffer: CVPixelBuffer?
+         private var scaledBufferSize = (0, 0)
+         private var parameters = VideoParameterSets(codec: .h264)
+         private var waitingForIDR = true
+@@ -113,20 +129,22 @@ final class CfmotoOutput {
  
          init(queue: DispatchQueue, localAddress: String, targetAddress: String, phone: TailingPhoneInfo,
               profile: CfmotoProfile, onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
@@ -88,7 +93,7 @@ index 2ee0178..4037f45 100644
          }
  
          func start() {
-@@ -137,8 +153,18 @@ final class CfmotoOutput {
+@@ -137,8 +155,18 @@ final class CfmotoOutput {
                  var disconnectedSince: TimeInterval?
                  let maxReconnectDuration: TimeInterval = 180
                  while active {
@@ -109,7 +114,7 @@ index 2ee0178..4037f45 100644
                      guard installConnection(conn) else { break }
                      do {
                          try conn.start()
-@@ -149,13 +175,14 @@ final class CfmotoOutput {
+@@ -149,13 +177,14 @@ final class CfmotoOutput {
                              encodeHeight = size.height
                              // 极核逻辑：用仪表报的 fps，码率按 2.5 Mbit/s @25 FPS 线性换算。
                              // 例：仪表报 25 → 2.5 Mbit/s，报 30 → 3.0 Mbit/s。
@@ -125,7 +130,7 @@ index 2ee0178..4037f45 100644
                          report("仪表已连接，等待 CarPlay 画面…")
                          var first = true
                          var nextFrame = ProcessInfo.processInfo.systemUptime
-@@ -197,7 +224,7 @@ final class CfmotoOutput {
+@@ -197,7 +226,7 @@ final class CfmotoOutput {
                          }
                      } catch {
                          if active {
@@ -134,7 +139,7 @@ index 2ee0178..4037f45 100644
                                  onLog("\(profile.label)输出失败：\(error.localizedDescription)")
                                  break
                              }
-@@ -231,8 +258,8 @@ final class CfmotoOutput {
+@@ -231,8 +260,8 @@ final class CfmotoOutput {
  
          private var active: Bool { lock.withLock { !cancelled } }
  
@@ -145,7 +150,7 @@ index 2ee0178..4037f45 100644
                  guard !cancelled else { return nil }
                  let old = connection
                  connection = next
-@@ -242,14 +269,14 @@ final class CfmotoOutput {
+@@ -242,14 +271,14 @@ final class CfmotoOutput {
              return active
          }
  
@@ -162,7 +167,7 @@ index 2ee0178..4037f45 100644
                  let old = connection
                  connection = nil
                  return old
-@@ -267,7 +294,7 @@ final class CfmotoOutput {
+@@ -267,7 +296,7 @@ final class CfmotoOutput {
          }
  
          func cancel() {
@@ -171,19 +176,85 @@ index 2ee0178..4037f45 100644
                  cancelled = true
                  let old = connection
                  connection = nil
-@@ -402,9 +429,11 @@ final class CfmotoOutput {
+@@ -384,6 +413,12 @@ final class CfmotoOutput {
+ 
+         private func fittedImage(_ image: CVPixelBuffer) throws -> CVPixelBuffer {
+             let width = encodeWidth, height = encodeHeight
++            let shift = profile.vogeBottomReserve
++            let sourceWidth = CVPixelBufferGetWidth(image)
++            let sourceHeight = CVPixelBufferGetHeight(image)
++            if shift > 0, sourceWidth == width, sourceHeight == height {
++                return try shiftedUp(image, width: width, height: height, shift: min(shift, height - 1))
++            }
+             if CVPixelBufferGetWidth(image) == width, CVPixelBufferGetHeight(image) == height { return image }
+             let buffer: CVPixelBuffer
+             if let existing = scaledBuffer, scaledBufferSize == (width, height) {
+@@ -402,15 +437,56 @@ final class CfmotoOutput {
              let source = CIImage(cvPixelBuffer: image)
              let scale = min(CGFloat(width) / source.extent.width, CGFloat(height) / source.extent.height)
              let scaled = source.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-+            // 让出仪表底部状态栏时整幅贴顶，多出来的黑边留在底部（正好被那条栏盖住）。
-+            let topInset = profile.vogeBottomReserve > 0 ? CGFloat(height) - scaled.extent.height : (CGFloat(height) - scaled.extent.height) / 2
++            let yInset = (CGFloat(height) - scaled.extent.height) / 2
              let positioned = scaled.transformed(by: CGAffineTransform(
                  translationX: (CGFloat(width) - scaled.extent.width) / 2,
 -                y: (CGFloat(height) - scaled.extent.height) / 2))
-+                y: topInset))
++                y: yInset))
              let bounds = CGRect(x: 0, y: 0, width: width, height: height)
              compositor.render(positioned.composited(over: CIImage(color: .black)).cropped(to: bounds),
                                to: buffer, bounds: bounds, colorSpace: CGColorSpaceCreateDeviceRGB())
+             return buffer
+         }
+ 
++        /// 整幅向上平移 shift 行，底部空出来的区域填黑（实车会被仪表自己的状态栏盖住）。
++        private func shiftedUp(_ image: CVPixelBuffer, width: Int, height: Int, shift: Int) throws -> CVPixelBuffer {
++            let buffer: CVPixelBuffer
++            if let existing = shiftBuffer, CVPixelBufferGetWidth(existing) == width,
++               CVPixelBufferGetHeight(existing) == height {
++                buffer = existing
++            } else {
++                var created: CVPixelBuffer?
++                let status = CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA,
++                                                 [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &created)
++                guard status == kCVReturnSuccess, let created else {
++                    throw ConfigurationError("无法分配\(profile.label)上移画面（\(status)）")
++                }
++                shiftBuffer = created
++                buffer = created
++            }
++            CVPixelBufferLockBaseAddress(image, .readOnly)
++            defer { CVPixelBufferUnlockBaseAddress(image, .readOnly) }
++            CVPixelBufferLockBaseAddress(buffer, [])
++            defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
++            guard let source = CVPixelBufferGetBaseAddress(image),
++                  let destination = CVPixelBufferGetBaseAddress(buffer) else {
++                throw ConfigurationError("无法取到\(profile.label)上移画面地址")
++            }
++            let sourceStride = CVPixelBufferGetBytesPerRow(image)
++            let destinationStride = CVPixelBufferGetBytesPerRow(buffer)
++            let copyRows = max(0, height - shift)
++            let rowBytes = min(destinationStride, sourceStride, width * 4)
++            if copyRows > 0 {
++                for row in 0..<copyRows {
++                    memcpy(destination + row * destinationStride,
++                           source + (row + shift) * sourceStride, rowBytes)
++                }
++            }
++            for row in copyRows..<height {
++                memset(destination + row * destinationStride, 0, rowBytes)
++            }
++            return buffer
++        }
++
+         private func logCodecFailure(_ stage: String, _ error: Error) {
+             let now = ProcessInfo.processInfo.systemUptime
+             if now - lastCodecFailure > 4 { onLog("\(profile.label)\(stage)恢复：\(error.localizedDescription)") }
+@@ -434,6 +510,7 @@ final class CfmotoOutput {
+             encoder?.invalidate()
+             encoder = nil
+             scaledBuffer = nil
++            shiftBuffer = nil
+             scaledBufferSize = (0, 0)
+             latest = nil
+         }
 diff --git a/App/Info.plist b/App/Info.plist
 index 5b56144..e684ba6 100644
 --- a/App/Info.plist
@@ -355,7 +426,7 @@ index 10b33d5..1f13535 100644
                      let target = address.isEmpty ? (PxcConnection.gateway(for: configuration.address) ?? profile.defaultAddress) : address
                      self.motorcycle.start(localAddress: configuration.address, targetAddress: target,
 diff --git a/App/ReceiverViewController.swift b/App/ReceiverViewController.swift
-index e55e91d..a067a5a 100644
+index e55e91d..0c2c527 100644
 --- a/App/ReceiverViewController.swift
 +++ b/App/ReceiverViewController.swift
 @@ -277,9 +277,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
@@ -389,7 +460,7 @@ index e55e91d..a067a5a 100644
          receiver.onNinebotState = { [weak self] message in
              guard let self, self.running, self.outputMode.ninebotMode != nil else { return }
              self.updateNinebotStatus(message)
-@@ -962,12 +967,25 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -962,12 +967,21 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
      /// The screen CWL("跟随车机") sizes for: reported in this run, else the ticked or latest saved one.
      private var targetScreen: CarScreen? { outputMode == .browser ? reportedScreen ?? CarScreenStore.preferred() : nil }
  
@@ -406,17 +477,13 @@ index e55e91d..a067a5a 100644
 -            return DisplayPlan(width: profile.width, height: profile.height, fps: 30, codec: .h264, iconWidthMM: icon)
 +            // voge 仪表自报尺寸才是真实面板尺寸；拿不到时退回车型默认值。
 +            let reported = profile.pxcProfile.voge ? vogeInstrumentSize : nil
-+            let vo = profile.pxcProfile
-+            let panelHeight = reported?.height ?? profile.height
-+            // 仪表底部状态栏由仪表自己绘制，CarPlay 只占它上面那段，避免内容被压住。
-+            let usable = max(1, panelHeight - vo.vogeBottomReserve)
 +            return DisplayPlan(width: reported?.width ?? profile.width,
-+                               height: usable & ~1,
++                               height: reported?.height ?? profile.height,
 +                               fps: 30, codec: .h264, iconWidthMM: icon)
          }
          if let cfmoto = cfmotoProfile {
              let icon = ReceiverConfiguration.iconSizes[max(0, iconSizeControl.selectedSegmentIndex)].widthMM
-@@ -1643,7 +1661,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -1643,7 +1657,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
      }
      @objc private func toggleReceiver() {
          if running || waitingForNetwork { stop(); return }
@@ -425,7 +492,7 @@ index e55e91d..a067a5a 100644
          clearStartupHint()
          updateCheckTask?.cancel()
          view.endEditing(true)
-@@ -2092,6 +2110,22 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -2092,6 +2106,20 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
          scheduleScreenAdaptation()
      }
  
@@ -436,9 +503,7 @@ index e55e91d..a067a5a 100644
 +        guard !vogeSizeApplied else { return }
 +        let current = liveDisplay ?? planDisplay(for: targetScreen)
 +        func near(_ a: Int, _ b: Int) -> Bool { abs(a - b) * 50 <= max(a, b) }
-+        // current 已经让出了仪表底部状态栏，比较时补回来，避免误判成尺寸不一致而反复重启。
-+        let reserve = profile.pxcProfile.vogeBottomReserve
-+        guard !(near(current.width, width) && near(current.height + reserve, height)) else { return }
++        guard !(near(current.width, width) && near(current.height, height)) else { return }
 +        vogeSizeApplied = true
 +        vogeInstrumentSize = (width, height)
 +        log(CWL("仪表自报 {1}×{2}，CarPlay 当前 {3}×{4} 不一致，按仪表尺寸重启一次", [String(describing: width), String(describing: height), String(describing: current.width), String(describing: current.height)]))
@@ -448,7 +513,7 @@ index e55e91d..a067a5a 100644
      private func scheduleScreenAdaptation() {
          screenAdaptation?.cancel(); screenAdaptation = nil
          guard running, reportedScreen != nil, modeControl.selectedSegmentIndex == 1 else { return }
-@@ -2224,7 +2258,7 @@ extension ReceiverViewController {
+@@ -2224,7 +2252,7 @@ extension ReceiverViewController {
              (CWL("极核"), [.zeeho, .zeehoSEPlus, .zeehoAE2, .zeehoAE4i]),
              (CWL("春风"), [.cfmoto5, .cfmoto62, .cfmoto700MT, .cfmoto800MT, .cfmoto675SRR]),
              (CWL("首驱"), [.shouqu]),
@@ -457,7 +522,7 @@ index e55e91d..a067a5a 100644
              (CWL("升仕"), [.zontes368E, .zontes368G, .zontes703RR]),
              (CWL("钱江"), [.qjSRT550]), (CWL("凯越"), [.kove625X, .koveInstrument, .kove450Rally, .kove800X]),
              (CWL("摩托莫里尼"), [.moriniXCape1200])
-@@ -3484,14 +3518,36 @@ extension ReceiverViewController {
+@@ -3484,14 +3512,36 @@ extension ReceiverViewController {
          let model = withUnsafeBytes(of: &system.machine) {
              String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self)
          }
