@@ -1,5 +1,5 @@
 diff --git a/App/CfmotoOutput.swift b/App/CfmotoOutput.swift
-index 2ee0178..c5b0a2c 100644
+index 2ee0178..20ef85a 100644
 --- a/App/CfmotoOutput.swift
 +++ b/App/CfmotoOutput.swift
 @@ -19,6 +19,10 @@ struct CfmotoProfile: Equatable {
@@ -26,7 +26,31 @@ index 2ee0178..c5b0a2c 100644
  
      /// 极核码率公式：2.5 Mbit/s @25 FPS，按协商帧率线性换算。
      static func bitrate(for fps: Int) -> Int { 2_500_000 * max(1, fps) / 25 }
-@@ -98,7 +106,7 @@ final class CfmotoOutput {
+@@ -52,11 +60,13 @@ final class CfmotoOutput {
+ 
+     func start(localAddress: String, targetAddress: String, phone: TailingPhoneInfo, profile: CfmotoProfile,
+                onState: @escaping (String) -> Void, onLog: @escaping (String) -> Void,
+-               requestKeyframe: @escaping () -> Void, onGiveUp: (() -> Void)? = nil) {
++               requestKeyframe: @escaping () -> Void, onGiveUp: (() -> Void)? = nil,
++             onNegotiatedSize: ((Int, Int) -> Void)? = nil) {
+         stop()
+         let next = Session(queue: queue, localAddress: localAddress, targetAddress: targetAddress,
+                            phone: phone, profile: profile,
+-                           onState: onState, onLog: onLog, requestKeyframe: requestKeyframe, onGiveUp: onGiveUp)
++                           onState: onState, onLog: onLog, requestKeyframe: requestKeyframe, onGiveUp: onGiveUp,
++                           onNegotiatedSize: onNegotiatedSize)
+         session = next
+         next.start()
+     }
+@@ -80,6 +90,7 @@ final class CfmotoOutput {
+         let onLog: (String) -> Void
+         let requestKeyframe: () -> Void
+         let onGiveUp: (() -> Void)?
++        let onNegotiatedSize: ((Int, Int) -> Void)?
+         private let lock = NSLock()
+         private var cancelled = false
+         private var acceptingFrames = true
+@@ -98,7 +109,7 @@ final class CfmotoOutput {
          /// 协商前用 profile 的默认值（5 寸 25 FPS / 2.5 Mbit/s），协商后用仪表报的 fps 换算。
          private var effectiveFps: Int
          private var effectiveBitrate: Int
@@ -35,7 +59,7 @@ index 2ee0178..c5b0a2c 100644
          private var decoder: TailingH264Decoder?
          private var encoder: H264Encoder?
          private var scaledBuffer: CVPixelBuffer?
-@@ -119,8 +127,8 @@ final class CfmotoOutput {
+@@ -119,14 +130,15 @@ final class CfmotoOutput {
              self.targetAddress = targetAddress
              self.phone = phone
              self.profile = profile
@@ -46,7 +70,14 @@ index 2ee0178..c5b0a2c 100644
              self.effectiveFps = profile.fps
              self.effectiveBitrate = profile.bitrate
              self.onState = onState
-@@ -137,8 +145,18 @@ final class CfmotoOutput {
+             self.onLog = onLog
+             self.requestKeyframe = requestKeyframe
+             self.onGiveUp = onGiveUp
++            self.onNegotiatedSize = onNegotiatedSize
+         }
+ 
+         func start() {
+@@ -137,8 +149,18 @@ final class CfmotoOutput {
                  var disconnectedSince: TimeInterval?
                  let maxReconnectDuration: TimeInterval = 180
                  while active {
@@ -67,7 +98,7 @@ index 2ee0178..c5b0a2c 100644
                      guard installConnection(conn) else { break }
                      do {
                          try conn.start()
-@@ -149,7 +167,7 @@ final class CfmotoOutput {
+@@ -149,13 +171,14 @@ final class CfmotoOutput {
                              encodeHeight = size.height
                              // 极核逻辑：用仪表报的 fps，码率按 2.5 Mbit/s @25 FPS 线性换算。
                              // 例：仪表报 25 → 2.5 Mbit/s，报 30 → 3.0 Mbit/s。
@@ -76,7 +107,14 @@ index 2ee0178..c5b0a2c 100644
                              effectiveBitrate = profile == .fiveInch ? CfmotoProfile.bitrate(for: size.fps) : profile.bitrate
                              encoder?.invalidate()
                              encoder = nil
-@@ -197,7 +215,7 @@ final class CfmotoOutput {
+                             lastKeyframe = -.infinity
+                         }
+                         onLog("\(profile.label)协商尺寸 \(size.width)×\(size.height)@\(size.fps)，编码 \(effectiveFps) FPS / \(String(format: "%.1f", Double(effectiveBitrate) / 1_000_000)) Mbit/s")
++                        onNegotiatedSize?(size.width, size.height)
+                         report("仪表已连接，等待 CarPlay 画面…")
+                         var first = true
+                         var nextFrame = ProcessInfo.processInfo.systemUptime
+@@ -197,7 +220,7 @@ final class CfmotoOutput {
                          }
                      } catch {
                          if active {
@@ -85,7 +123,7 @@ index 2ee0178..c5b0a2c 100644
                                  onLog("\(profile.label)输出失败：\(error.localizedDescription)")
                                  break
                              }
-@@ -231,8 +249,8 @@ final class CfmotoOutput {
+@@ -231,8 +254,8 @@ final class CfmotoOutput {
  
          private var active: Bool { lock.withLock { !cancelled } }
  
@@ -96,7 +134,7 @@ index 2ee0178..c5b0a2c 100644
                  guard !cancelled else { return nil }
                  let old = connection
                  connection = next
-@@ -242,14 +260,14 @@ final class CfmotoOutput {
+@@ -242,14 +265,14 @@ final class CfmotoOutput {
              return active
          }
  
@@ -113,7 +151,7 @@ index 2ee0178..c5b0a2c 100644
                  let old = connection
                  connection = nil
                  return old
-@@ -267,7 +285,7 @@ final class CfmotoOutput {
+@@ -267,7 +290,7 @@ final class CfmotoOutput {
          }
  
          func cancel() {
@@ -263,8 +301,33 @@ index 42482be..c17f0ef 100644
 +        return .init(width: width, height: height, fps: 30, bitrate: 3_500_000, label: title, discoversEasyConn: true)
      }
  }
+diff --git a/App/NativeReceiver.swift b/App/NativeReceiver.swift
+index 10b33d5..1f13535 100644
+--- a/App/NativeReceiver.swift
++++ b/App/NativeReceiver.swift
+@@ -67,6 +67,8 @@ final class NativeReceiver {
+     private let cfmoto5 = CfmotoOutput(name: "cfmoto5")
+     private let cfmoto62 = CfmotoOutput(name: "cfmoto62")
+     var onCfmotoState: ((String) -> Void)?
++    /// Main thread: 仪表在采集配置里自报的画面尺寸（voge 用来对齐 CarPlay 显示尺寸）。
++    var onCfmotoMediaSize: ((Int, Int) -> Void)?
+     private let tailing = TailingOutput()
+     var onTailingState: ((String) -> Void)?
+     private lazy var carLink = CarLinkRelay(queue: queue)
+@@ -171,7 +173,10 @@ final class NativeReceiver {
+                         model: "iPhone", systemVersion: ProcessInfo.processInfo.operatingSystemVersionString,
+                         width: configuration.width, height: configuration.height, rotation: 1)
+                     self.motorcyclePXC.start(localAddress: configuration.address, targetAddress: address, phone: phone,
+-                        profile: profile.pxcProfile, onState: state, onLog: log, requestKeyframe: keyframe)
++                        profile: profile.pxcProfile, onState: state, onLog: log, requestKeyframe: keyframe,
++                        onNegotiatedSize: { [weak self] width, height in
++                            DispatchQueue.main.async { self?.onCfmotoMediaSize?(width, height) }
++                        })
+                 } else {
+                     let target = address.isEmpty ? (PxcConnection.gateway(for: configuration.address) ?? profile.defaultAddress) : address
+                     self.motorcycle.start(localAddress: configuration.address, targetAddress: target,
 diff --git a/App/ReceiverViewController.swift b/App/ReceiverViewController.swift
-index e55e91d..0ce9796 100644
+index e55e91d..0c2c527 100644
 --- a/App/ReceiverViewController.swift
 +++ b/App/ReceiverViewController.swift
 @@ -277,9 +277,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
@@ -288,7 +351,70 @@ index e55e91d..0ce9796 100644
              case .zontes368E: return .zontes368E
              case .zontes368G: return .zontes368G
              case .zontes703RR: return .zontes703RR
-@@ -2224,7 +2226,7 @@ extension ReceiverViewController {
+@@ -781,6 +783,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+             guard let self, self.running, self.outputMode.cfmoto else { return }
+             self.updateCfmotoStatus(message)
+         }
++        receiver.onCfmotoMediaSize = { [weak self] width, height in
++            self?.instrumentReportedSize(width: width, height: height)
++        }
+         receiver.onNinebotState = { [weak self] message in
+             guard let self, self.running, self.outputMode.ninebotMode != nil else { return }
+             self.updateNinebotStatus(message)
+@@ -962,12 +967,21 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+     /// The screen CWL("跟随车机") sizes for: reported in this run, else the ticked or latest saved one.
+     private var targetScreen: CarScreen? { outputMode == .browser ? reportedScreen ?? CarScreenStore.preferred() : nil }
+ 
++    /// voge 仪表在采集配置里自报的画面尺寸：第一次自报若和 CarPlay 显示尺寸不一致，
++    /// 就以仪表为准重启一次 CarPlay，避免等比缩小后的上下黑边。
++    private var vogeInstrumentSize: (width: Int, height: Int)?  // 仪表自报尺寸
++    private var vogeSizeApplied = false
++
+     /// Size, frame rate and codec for the next session from the settings, the known head-unit
+     /// screen and any lighter level chosen by CWL("自动重启").
+     private func planDisplay(for screen: CarScreen?) -> DisplayPlan {
+         if let profile = outputMode.motorcycleProfile {
+             let icon = ReceiverConfiguration.iconSizes[max(0, iconSizeControl.selectedSegmentIndex)].widthMM
+-            return DisplayPlan(width: profile.width, height: profile.height, fps: 30, codec: .h264, iconWidthMM: icon)
++            // voge 仪表自报尺寸才是真实面板尺寸；拿不到时退回车型默认值。
++            let reported = profile.pxcProfile.voge ? vogeInstrumentSize : nil
++            return DisplayPlan(width: reported?.width ?? profile.width,
++                               height: reported?.height ?? profile.height,
++                               fps: 30, codec: .h264, iconWidthMM: icon)
+         }
+         if let cfmoto = cfmotoProfile {
+             let icon = ReceiverConfiguration.iconSizes[max(0, iconSizeControl.selectedSegmentIndex)].widthMM
+@@ -1643,7 +1657,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+     }
+     @objc private func toggleReceiver() {
+         if running || waitingForNetwork { stop(); return }
+-        if !restartingAutomatically { networkRestartCount = 0 }
++        if !restartingAutomatically { networkRestartCount = 0; vogeSizeApplied = false }
+         clearStartupHint()
+         updateCheckTask?.cancel()
+         view.endEditing(true)
+@@ -2092,6 +2106,20 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+         scheduleScreenAdaptation()
+     }
+ 
++    /// 仪表自报的画面尺寸和当前 CarPlay 显示尺寸不一致时，按仪表重启一次。
++    private func instrumentReportedSize(width: Int, height: Int) {
++        guard running, modeControl.selectedSegmentIndex == 1,
++              let profile = outputMode.motorcycleProfile, profile.pxcProfile.voge else { return }
++        guard !vogeSizeApplied else { return }
++        let current = liveDisplay ?? planDisplay(for: targetScreen)
++        func near(_ a: Int, _ b: Int) -> Bool { abs(a - b) * 50 <= max(a, b) }
++        guard !(near(current.width, width) && near(current.height, height)) else { return }
++        vogeSizeApplied = true
++        vogeInstrumentSize = (width, height)
++        log(CWL("仪表自报 {1}×{2}，CarPlay 当前 {3}×{4} 不一致，按仪表尺寸重启一次", [String(describing: width), String(describing: height), String(describing: current.width), String(describing: current.height)]))
++        restartCarPlay(reason: CWL("对齐仪表自报尺寸 {1}×{2}", [String(describing: width), String(describing: height)]))
++    }
++
+     private func scheduleScreenAdaptation() {
+         screenAdaptation?.cancel(); screenAdaptation = nil
+         guard running, reportedScreen != nil, modeControl.selectedSegmentIndex == 1 else { return }
+@@ -2224,7 +2252,7 @@ extension ReceiverViewController {
              (CWL("极核"), [.zeeho, .zeehoSEPlus, .zeehoAE2, .zeehoAE4i]),
              (CWL("春风"), [.cfmoto5, .cfmoto62, .cfmoto700MT, .cfmoto800MT, .cfmoto675SRR]),
              (CWL("首驱"), [.shouqu]),
@@ -297,7 +423,7 @@ index e55e91d..0ce9796 100644
              (CWL("升仕"), [.zontes368E, .zontes368G, .zontes703RR]),
              (CWL("钱江"), [.qjSRT550]), (CWL("凯越"), [.kove625X, .koveInstrument, .kove450Rally, .kove800X]),
              (CWL("摩托莫里尼"), [.moriniXCape1200])
-@@ -3484,14 +3486,36 @@ extension ReceiverViewController {
+@@ -3484,14 +3512,36 @@ extension ReceiverViewController {
          let model = withUnsafeBytes(of: &system.machine) {
              String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self)
          }
