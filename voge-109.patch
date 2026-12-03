@@ -139,10 +139,10 @@ index 9475053..524800f 100644
  	<key>UISupportedInterfaceOrientations</key>
 diff --git a/App/InstrumentVideoSession.swift b/App/InstrumentVideoSession.swift
 new file mode 100644
-index 0000000..c7d05ed
+index 0000000..7b4e91a
 --- /dev/null
 +++ b/App/InstrumentVideoSession.swift
-@@ -0,0 +1,37 @@
+@@ -0,0 +1,34 @@
 +import Foundation
 +
 +/// 逐帧拉流式仪表视频会话（春风 MotoPlay、无极 VOGE 等 PXC 家族共用）。
@@ -160,7 +160,7 @@ index 0000000..c7d05ed
 +    func waitForH264Request() throws
 +
 +    /// 送一帧 Annex-B H.264（含 4 字节起始码）。
-+    func sendH264(_ accessUnit: Data) throws
++    func sendH264(_ accessUnit: Data, keyframe: Bool) throws
 +
 +    /// 仪表拉帧但还没有新画面时回的空帧（按需实现的仪表才需要）。
 +    func sendEmptyFrame() throws
@@ -176,10 +176,7 @@ index 0000000..c7d05ed
 +    func sendEmptyFrame() throws {}
 +}
 +
-+extension PxcConnection: InstrumentVideoSession {
-+    /// PXC 的 sendH264 带 keyframe 参数（有默认值也不能满足协议要求），这里补一个无参重载。
-+    func sendH264(_ accessUnit: Data) throws { try sendH264(accessUnit, keyframe: false) }
-+}
++extension PxcConnection: InstrumentVideoSession {}
 diff --git a/App/MotorcycleProfile.swift b/App/MotorcycleProfile.swift
 index f9944a4..56a5e93 100644
 --- a/App/MotorcycleProfile.swift
@@ -310,7 +307,7 @@ index 1179902..79d57a4 100644
      private static func bind(_ fd: Int32, ip: String, port: UInt16) throws {
 diff --git a/App/VogeConnection.swift b/App/VogeConnection.swift
 new file mode 100644
-index 0000000..111c5c4
+index 0000000..3d0eb95
 --- /dev/null
 +++ b/App/VogeConnection.swift
 @@ -0,0 +1,634 @@
@@ -883,7 +880,7 @@ index 0000000..111c5c4
 +        frameRequested = false
 +    }
 +
-+    func sendH264(_ accessUnit: Data) throws {
++    func sendH264(_ accessUnit: Data, keyframe: Bool) throws {
 +        guard accessUnit.count > 4, accessUnit.count <= 8 * 1_024 * 1_024,
 +              accessUnit.prefix(4) == Data([0, 0, 0, 1]) else {
 +            throw TailingError.protocolFailure(CWL("H.264 Annex B 帧无效或过长"))
