@@ -253,29 +253,34 @@ index f9944a4..56a5e93 100644
              return .init(width: 480, height: 720, fps: 24, bitrate: 4_194_304,
                           label: title, discoversEasyConn: true, pxcVariant: .ns125la,
 diff --git a/App/ReceiverViewController.swift b/App/ReceiverViewController.swift
-index bb915a5..95f7dfb 100644
+index bb915a5..83e1de0 100644
 --- a/App/ReceiverViewController.swift
 +++ b/App/ReceiverViewController.swift
-@@ -341,8 +341,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -341,6 +341,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
          case kove800XHard = 46
          case shouqu5 = 47, shouqu62 = 48
          case shouqu5JPEG = 49
-+        case vogeDS625X = 50, vogeSR250GTPro2 = 51
++        case vogeSR250GTPro2 = 51
          // Display order is independent of the persisted raw values above.
--        static let menuOrder: [Self] = [.browser, .carLife, .airPlay, .ninebot43, .ninebot, .ninebotSeven, .tailing, .zeeho, .zeehoAE5i, .zeehoSEPlus, .zeehoAE2, .zeehoAE4i, .cfmoto5, .cfmoto62, .cfmoto700MT, .cfmoto800MT, .cfmoto675SRR, .shouqu, .shouqu5, .shouqu5JPEG, .shouqu62, .ns150la, .sundiroNS125LA, .ns150gx25, .zongshenRT150E, .zxmoto25, .zxmoto26, .benelliTRK, .vogeDS800X, .zontes368E, .zontes368G, .zontes703RR, .qjSRT550, .kove625X, .moriniXCape1200, .kove450Rally, .kove800X, .kove650, .qjSaisai450, .qjSaisai600RS, .cfmoto500SR, .vogeSR150C, .kove800XEasyConn, .kove800XTravel24, .kove450R, .kove450RR, .kove450RRHighPerf, .kove450RRManIsland2, .kove800XHard]
-+        static let menuOrder: [Self] = [.browser, .carLife, .airPlay, .ninebot43, .ninebot, .ninebotSeven, .tailing, .zeeho, .zeehoAE5i, .zeehoSEPlus, .zeehoAE2, .zeehoAE4i, .cfmoto5, .cfmoto62, .cfmoto700MT, .cfmoto800MT, .cfmoto675SRR, .shouqu, .shouqu5, .shouqu5JPEG, .shouqu62, .ns150la, .sundiroNS125LA, .ns150gx25, .zongshenRT150E, .zxmoto25, .zxmoto26, .benelliTRK, .vogeDS800X, .vogeDS625X, .vogeSR250GTPro2, .zontes368E, .zontes368G, .zontes703RR, .qjSRT550, .kove625X, .moriniXCape1200, .kove450Rally, .kove800X, .kove650, .qjSaisai450, .qjSaisai600RS, .cfmoto500SR, .vogeSR150C, .kove800XEasyConn, .kove800XTravel24, .kove450R, .kove450RR, .kove450RRHighPerf, .kove450RRManIsland2, .kove800XHard]
+         static let menuOrder: [Self] = [.browser, .carLife, .airPlay, .ninebot43, .ninebot, .ninebotSeven, .tailing, .zeeho, .zeehoAE5i, .zeehoSEPlus, .zeehoAE2, .zeehoAE4i, .cfmoto5, .cfmoto62, .cfmoto700MT, .cfmoto800MT, .cfmoto675SRR, .shouqu, .shouqu5, .shouqu5JPEG, .shouqu62, .ns150la, .sundiroNS125LA, .ns150gx25, .zongshenRT150E, .zxmoto25, .zxmoto26, .benelliTRK, .vogeDS800X, .zontes368E, .zontes368G, .zontes703RR, .qjSRT550, .kove625X, .moriniXCape1200, .kove450Rally, .kove800X, .kove650, .qjSaisai450, .qjSaisai600RS, .cfmoto500SR, .vogeSR150C, .kove800XEasyConn, .kove800XTravel24, .kove450R, .kove450RR, .kove450RRHighPerf, .kove450RRManIsland2, .kove800XHard]
          var menuIndex: Int { Self.menuOrder.firstIndex(of: self)! }
-         var isZXMoto: Bool { self == .zxmoto25 || self == .zxmoto26 }
-         var zxmotoPresetAddress: String? {
-@@ -399,6 +400,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
+@@ -399,6 +400,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate
              case .cfmoto675SRR: return .cfmoto675SRR
              case .benelliTRK: return .benelliTRK
              case .vogeDS800X: return .vogeDS800X
-+            case .vogeDS625X: return .vogeDS625X
 +            case .vogeSR250GTPro2: return .vogeSR250GTPro2
              case .zontes368E: return .zontes368E
              case .zontes368G: return .zontes368G
              case .zontes703RR: return .zontes703RR
+@@ -2561,7 +2563,7 @@ extension ReceiverViewController {
+             (CWL("本田"), [.ns150la, .sundiroNS125LA, .ns150gx25]),
+             (CWL("赛科龙"), [.zongshenRT150E]),
+             (CWL("张雪"), [.zxmoto25, .zxmoto26]),
+-            (CWL("贝纳利"), [.benelliTRK]), (CWL("无极"), [.vogeDS800X, .vogeSR150C]),
++            (CWL("贝纳利"), [.benelliTRK]), (CWL("无极"), [.vogeDS800X, .vogeSR250GTPro2, .vogeSR150C]),
+             (CWL("升仕"), [.zontes368E, .zontes368G, .zontes703RR]),
+             (CWL("钱江"), [.qjSRT550, .qjSaisai450, .qjSaisai600RS]),
+             (CWL("凯越"), [.kove625X, .kove650, .kove450Rally, .kove450R, .kove450RR, .kove450RRManIsland2, .kove450RRHighPerf, .kove800X, .kove800XEasyConn, .kove800XTravel24, .kove800XHard]),
 diff --git a/App/TailingSocket.swift b/App/TailingSocket.swift
 index 1179902..79d57a4 100644
 --- a/App/TailingSocket.swift
