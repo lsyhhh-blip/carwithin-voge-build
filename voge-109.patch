@@ -1,5 +1,5 @@
 diff --git a/App/CfmotoOutput.swift b/App/CfmotoOutput.swift
-index 2535870..db53705 100644
+index 2535870..5afb586 100644
 --- a/App/CfmotoOutput.swift
 +++ b/App/CfmotoOutput.swift
 @@ -22,6 +22,10 @@ struct CfmotoProfile: Equatable {
@@ -38,7 +38,7 @@ index 2535870..db53705 100644
                  var retryAttempt = 0
 -                let retryDelays = [1.5, 3.0, 5.0]
 +                // VOGE 仪表掉线后会立刻重新接受回连，缩短首轮重试间隔，少一截黑屏。
-+                let retryDelays = profile.voge ? [0.5, 1.5, 3.0] : [1.5, 3.0, 5.0]
++                let retryDelays = profile.voge ? [0.3, 0.8, 1.5, 3.0] : [1.5, 3.0, 5.0]
                  var disconnectedSince: TimeInterval?
                  let identityProvider: () throws -> TailingIdentity =
                      profile.pxcVariant == .ns150la ? NS150LAIdentity.load : TailingIdentity.load
@@ -340,10 +340,10 @@ index 1179902..79d57a4 100644
      private static func bind(_ fd: Int32, ip: String, port: UInt16) throws {
 diff --git a/App/VogeConnection.swift b/App/VogeConnection.swift
 new file mode 100644
-index 0000000..3d0eb95
+index 0000000..ed4564c
 --- /dev/null
 +++ b/App/VogeConnection.swift
-@@ -0,0 +1,634 @@
+@@ -0,0 +1,714 @@
 +import Foundation
 +
 +/// 无极 VOGE DS625X 七寸 TFT 仪表（亿连 EasyConn / PXC + RV 投屏）会话。
@@ -423,6 +423,9 @@ index 0000000..3d0eb95
 +    private var polls = 0
 +    /// 每来一次 0x0072 加一；`answeredThrough` 记录已回帧到哪一次，用于空回看门狗。
 +    private var pollGeneration = 0
++    /// 心跳连续失败计数：仪表偶发一次写超时不代表链路已死。
++    private var heartbeatStrikes = 0
++    private var rescueScheduled = false
 +    private var answeredThrough = 0
 +    private let scheduler = DispatchQueue(label: "CarWithin.voge.scheduler")
 +
@@ -500,12 +503,19 @@ index 0000000..3d0eb95
 +        let packages = ["com.jczy.voge", Identity.package]
 +        var attempt = 0
 +        var index = 0
++        var lastAck = -Double.infinity
 +        while true {
 +            condition.lock()
 +            let finished = closed || (video != nil && configured && mediaStarted)
 +            let broken = failure != nil
 +            condition.unlock()
 +            if finished || broken { break }
++            // 仪表刚应答过就别再敲：它正在回连 + 走握手，重复敲门只会把它自己打乱。
++            let uptime = ProcessInfo.processInfo.systemUptime
++            if uptime - lastAck < 12 {
++                Thread.sleep(forTimeInterval: 0.8)
++                continue
++            }
 +            attempt += 1
 +            let package = packages[index % packages.count]
 +            index += 1
@@ -518,6 +528,7 @@ index 0000000..3d0eb95
 +                let reply = try TailingProtocol.readControl { try socket.readExactly($0, timeout: 3) }
 +                let text = String(data: reply.payload, encoding: .utf8) ?? ""
 +                if reply.command == Command.wakeProbeAck {
++                    lastAck = ProcessInfo.processInfo.systemUptime
 +                    log("\(dashboard) 敲门#\(attempt) \(package) → 仪表应答 0x70000011 \(text)，等它回连")
 +                } else {
 +                    log("\(dashboard) 敲门#\(attempt) \(package) → 0x\(String(format: "%08x", reply.command)) \(text)")
@@ -551,15 +562,78 @@ index 0000000..3d0eb95
 +                    } catch {
 +                        if let tailing = error as? TailingError, case .closed = tailing {
 +                            log("\(dashboard) TCP\(port) 已断开")
++                        } else if Self.isReadTimeout(error) {
++                            // 仪表侧偶尔会短暂卡顿（它的 UI 线程忙），读超时并不等于会话已断。
++                            // 以前这里直接拆掉整个会话，实车就是「画面断几秒又自己回来」。
++                            // 现在只回收这一条链路，其余通道和 CarPlay 会话保持不动，等仪表自己回连。
++                            log("\(dashboard) TCP\(port) 读取超时，保持会话等待仪表重新回连")
++                            if port == Port.control || port == Port.video { scheduleLinkRescue() }
 +                        } else {
 +                            log("\(dashboard) TCP\(port) 链路中断：\(error.localizedDescription)")
++                            if port != Port.media { fail(error) }
 +                        }
-+                        if port != Port.media { fail(error) }
++                        if port == Port.video {
++                            // 图像通道结束就清掉占位，否则仪表重新回连 10920 会被当成重复连接丢掉。
++                            condition.lock()
++                            if video === socket { video = nil }
++                            condition.broadcast()
++                            condition.unlock()
++                        }
 +                    }
 +                    release(socket)
 +                }
 +            }
 +        } catch { fail(error) }
++    }
++
++    /// 区分「仪表暂时卡顿导致读超时」和「链路真的断了」。
++    private static func isReadTimeout(_ error: Error) -> Bool {
++        guard let tailing = error as? TailingError else { return false }
++        switch tailing {
++        case .timeout: return true
++        case .system(let text, let code): return code == 60 && text.contains("接收 TCP")
++        default: return false
++        }
++    }
++
++    /// 读超时后补敲一次门，让仪表重新回连 10922/10920；只敲一次，避免把它打乱。
++    private func scheduleLinkRescue() {
++        condition.lock()
++        let skip = rescueScheduled || closed
++        if !skip { rescueScheduled = true }
++        condition.unlock()
++        guard !skip else { return }
++        scheduler.asyncAfter(deadline: .now() + 2.0) { [weak self] in
++            guard let self else { return }
++            self.condition.lock()
++            self.rescueScheduled = false
++            let active = !self.closed
++            let target = self.targetIP
++            self.condition.unlock()
++            guard active else { return }
++            self.log("\(self.dashboard) 链路读超时后补敲一次仪表，等它回连")
++            self.knockOnce(target: target)
++        }
++    }
++
++    /// 单个包名敲门，失败换下一个，不做循环。
++    private func knockOnce(target: String) {
++        for package in ["com.jczy.voge", Identity.package] {
++            do {
++                let socket = try TailingSocket.create()
++                defer { socket.close() }
++                try socket.connect(localIP: localIP, remoteIP: target, port: Port.probe, timeout: 2)
++                let body = try TailingProtocol.json(["phoneType": "Android", "packageName": package])
++                try socket.write(TailingProtocol.control(Command.wakeProbe, payload: body))
++                let reply = try TailingProtocol.readControl { try socket.readExactly($0, timeout: 3) }
++                if reply.command == Command.wakeProbeAck {
++                    log("\(dashboard) 补敲门 \(package) → 仪表应答，等待回连")
++                    return
++                }
++            } catch {
++                log("\(dashboard) 补敲门 \(target):\(Port.probe) \(package) 失败：\(error.localizedDescription)")
++            }
++        }
 +    }
 +
 +    private func release(_ socket: TailingSocket) {
@@ -766,8 +840,14 @@ index 0000000..3d0eb95
 +            guard active else { return }
 +            do {
 +                try socket.write(TailingProtocol.control(Command.heartbeat))
++                self.condition.lock(); self.heartbeatStrikes = 0; self.condition.unlock()
 +            } catch {
-+                self.fail(error)
++                self.condition.lock()
++                self.heartbeatStrikes += 1
++                let strikes = self.heartbeatStrikes
++                self.condition.unlock()
++                self.log("\(self.dashboard) 心跳发送失败（第 \(strikes) 次）：\(error.localizedDescription)")
++                if strikes >= 3 { self.fail(error) }
 +            }
 +        }
 +        condition.lock()
