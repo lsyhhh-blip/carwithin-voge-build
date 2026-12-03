@@ -343,10 +343,10 @@ index 1179902..79d57a4 100644
      private static func bind(_ fd: Int32, ip: String, port: UInt16) throws {
 diff --git a/App/VogeConnection.swift b/App/VogeConnection.swift
 new file mode 100644
-index 0000000..fc20b8a
+index 0000000..de69708
 --- /dev/null
 +++ b/App/VogeConnection.swift
-@@ -0,0 +1,805 @@
+@@ -0,0 +1,812 @@
 +import Foundation
 +
 +/// 无极 VOGE DS625X 七寸 TFT 仪表（亿连 EasyConn / PXC + RV 投屏）会话。
@@ -637,8 +637,9 @@ index 0000000..fc20b8a
 +        }
 +    }
 +
-+    /// 单个包名敲门，失败换下一个，不做循环。
-+    private func knockOnce(target: String) {
++    /// 单个包名敲门，失败换下一个，不做循环。`quiet` 时失败不写日志（预期内的拒绝不该刷屏）。
++    @discardableResult
++    private func knockOnce(target: String, quiet: Bool = false) -> Bool {
 +        for package in ["com.jczy.voge", Identity.package] {
 +            do {
 +                let socket = try TailingSocket.create()
@@ -649,12 +650,15 @@ index 0000000..fc20b8a
 +                let reply = try TailingProtocol.readControl { try socket.readExactly($0, timeout: 3) }
 +                if reply.command == Command.wakeProbeAck {
 +                    log("\(dashboard) 补敲门 \(package) → 仪表应答，等待回连")
-+                    return
++                    return true
 +                }
 +            } catch {
-+                log("\(dashboard) 补敲门 \(target):\(Port.probe) \(package) 失败：\(error.localizedDescription)")
++                if !quiet {
++                    log("\(dashboard) 补敲门 \(target):\(Port.probe) \(package) 失败：\(error.localizedDescription)")
++                }
 +            }
 +        }
++        return false
 +    }
 +
 +    private func release(_ socket: TailingSocket) {
@@ -932,20 +936,23 @@ index 0000000..fc20b8a
 +        startControlRescue()
 +    }
 +
-+    /// 控制掉线时每 5 秒补敲一次仪表：投屏中 10930 通常还关着（会被拒），
-+    /// 一旦仪表重新开窗，它就会回连 10922，clientInfo 里把 controlDown 清掉即恢复。
++    /// 控制掉线后只补敲一次：实车日志证明投屏期间仪表的 10930 是关着的（回 ECONNREFUSED 61），
++    /// 反复敲只会刷出一串预期内的失败，没有任何收益。仪表真重开窗口时会自己回连 10922。
 +    private func startControlRescue() {
 +        scheduler.asyncAfter(deadline: .now() + 5) { [weak self] in
 +            guard let self else { return }
 +            self.condition.lock()
 +            let needed = self.controlDown && !self.closed
-+            let attempt = self.controlRescueAttempts
++            let attempted = self.controlRescueAttempts > 0
 +            self.controlRescueAttempts += 1
 +            let target = self.targetIP
 +            self.condition.unlock()
-+            guard needed, attempt < 12 else { return }
-+            self.knockOnce(target: target)
-+            self.startControlRescue()
++            guard needed, !attempted else { return }
++            if self.knockOnce(target: target, quiet: true) {
++                self.startControlRescue()
++            } else {
++                self.log("\(self.dashboard) 仪表 10930 未开（投屏中属正常），不再补敲，出图继续")
++            }
 +        }
 +    }
 +
