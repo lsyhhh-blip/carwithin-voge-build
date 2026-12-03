@@ -139,10 +139,10 @@ index 9475053..524800f 100644
  	<key>UISupportedInterfaceOrientations</key>
 diff --git a/App/InstrumentVideoSession.swift b/App/InstrumentVideoSession.swift
 new file mode 100644
-index 0000000..a8e7fd9
+index 0000000..04c54d8
 --- /dev/null
 +++ b/App/InstrumentVideoSession.swift
-@@ -0,0 +1,26 @@
+@@ -0,0 +1,29 @@
 +import Foundation
 +
 +/// 逐帧拉流式仪表视频会话（春风 MotoPlay、无极 VOGE 等 PXC 家族共用）。
@@ -168,7 +168,10 @@ index 0000000..a8e7fd9
 +    func close()
 +}
 +
-+extension PxcConnection: InstrumentVideoSession {}
++extension PxcConnection: InstrumentVideoSession {
++    /// PXC 的 sendH264 带 keyframe 参数（有默认值也不能满足协议要求），这里补一个无参重载。
++    func sendH264(_ accessUnit: Data) throws { try sendH264(accessUnit, keyframe: false) }
++}
 diff --git a/App/MotorcycleProfile.swift b/App/MotorcycleProfile.swift
 index f9944a4..56a5e93 100644
 --- a/App/MotorcycleProfile.swift
