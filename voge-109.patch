@@ -343,10 +343,10 @@ index 1179902..79d57a4 100644
      private static func bind(_ fd: Int32, ip: String, port: UInt16) throws {
 diff --git a/App/VogeConnection.swift b/App/VogeConnection.swift
 new file mode 100644
-index 0000000..ed4564c
+index 0000000..fc20b8a
 --- /dev/null
 +++ b/App/VogeConnection.swift
-@@ -0,0 +1,714 @@
+@@ -0,0 +1,805 @@
 +import Foundation
 +
 +/// 无极 VOGE DS625X 七寸 TFT 仪表（亿连 EasyConn / PXC + RV 投屏）会话。
@@ -429,6 +429,14 @@ index 0000000..ed4564c
 +    /// 心跳连续失败计数：仪表偶发一次写超时不代表链路已死。
 +    private var heartbeatStrikes = 0
 +    private var rescueScheduled = false
++    /// 控制通道（10922）掉线标记：只要图像通道还在出帧，就不拆整个会话。
++    private var controlDown = false
++    /// 当前在用的控制连接；旧连接上的心跳/画面参数定时器据此自动停手。
++    private var control: TailingSocket?
++    /// 控制掉线后补敲仪表的次数（只在图像还在出时用，用来把 10922 拉回来）。
++    private var controlRescueAttempts = 0
++    /// 上一次成功送帧的时刻（systemUptime），图像断流看门狗用。
++    private var lastFrameAt = ProcessInfo.processInfo.systemUptime
 +    private var answeredThrough = 0
 +    private let scheduler = DispatchQueue(label: "CarWithin.voge.scheduler")
 +
@@ -479,6 +487,7 @@ index 0000000..ed4564c
 +                DispatchQueue.global(qos: .userInitiated).async { [self] in accept(server, port: port) }
 +            }
 +            log("\(dashboard) 已监听 \(localIP):\(Port.control)/\(Port.media)/\(Port.video)，开始敲仪表 \(target):\(Port.probe) 唤醒（仪表在「手机互联」页等敲门）")
++            startVideoWatchdog()
 +            DispatchQueue.global(qos: .userInitiated).async { [self] in probeLoop(target: target) }
 +
 +            condition.lock()
@@ -552,7 +561,7 @@ index 0000000..ed4564c
 +                if port == Port.video {
 +                    condition.lock()
 +                    let duplicate = video != nil
-+                    if !duplicate { video = socket }
++                    if !duplicate { video = socket; lastFrameAt = ProcessInfo.processInfo.systemUptime }
 +                    condition.broadcast()
 +                    condition.unlock()
 +                    if duplicate { release(socket); continue }
@@ -570,10 +579,19 @@ index 0000000..ed4564c
 +                            // 以前这里直接拆掉整个会话，实车就是「画面断几秒又自己回来」。
 +                            // 现在只回收这一条链路，其余通道和 CarPlay 会话保持不动，等仪表自己回连。
 +                            log("\(dashboard) TCP\(port) 读取超时，保持会话等待仪表重新回连")
-+                            if port == Port.control || port == Port.video { scheduleLinkRescue() }
++                            if port == Port.control, self.hasVideo() {
++                                // 实车日志：10922 卡死之后 10920 还在出帧，画面根本没黑，不该拆会话。
++                                self.markControlDown(reason: "读取超时")
++                            } else if port == Port.control || port == Port.video {
++                                scheduleLinkRescue()
++                            }
 +                        } else {
 +                            log("\(dashboard) TCP\(port) 链路中断：\(error.localizedDescription)")
-+                            if port != Port.media { fail(error) }
++                            if port == Port.control, self.hasVideo() {
++                                self.markControlDown(reason: error.localizedDescription)
++                            } else if port != Port.media {
++                                fail(error)
++                            }
 +                        }
 +                        if port == Port.video {
 +                            // 图像通道结束就清掉占位，否则仪表重新回连 10920 会被当成重复连接丢掉。
@@ -748,6 +766,14 @@ index 0000000..ed4564c
 +            "haveSysScreenInSetting": true
 +        ]
 +        try reply(socket, request.command, payload: try TailingProtocol.json(caps))
++        condition.lock()
++        let resumed = controlDown
++        controlDown = false
++        control = socket
++        heartbeatStrikes = 0
++        controlRescueAttempts = 0
++        condition.unlock()
++        if resumed { log("\(dashboard) 控制通道已恢复（仪表新连接），继续下发画面参数") }
 +        log("\(dashboard) 已回手机能力（package=\(Identity.package)，签名 HUID=\(signedHuid.prefix(12))\(peerHuid.isEmpty ? "（占位符兜底）" : "（仪表自报）")，对端=\(target)）")
 +        startHeartbeat(on: socket)
 +    }
@@ -809,7 +835,7 @@ index 0000000..ed4564c
 +        timer.setEventHandler { [weak self] in
 +            guard let self else { return }
 +            self.condition.lock()
-+            let active = !self.closed
++            let active = !self.closed && self.control === socket
 +            self.condition.unlock()
 +            guard active, let payload = self.displayConfigurationPayload() else { return }
 +            do {
@@ -838,7 +864,7 @@ index 0000000..ed4564c
 +        timer.setEventHandler { [weak self] in
 +            guard let self else { return }
 +            self.condition.lock()
-+            let active = !self.closed
++            let active = !self.closed && self.control === socket && !self.controlDown
 +            self.condition.unlock()
 +            guard active else { return }
 +            do {
@@ -850,7 +876,13 @@ index 0000000..ed4564c
 +                let strikes = self.heartbeatStrikes
 +                self.condition.unlock()
 +                self.log("\(self.dashboard) 心跳发送失败（第 \(strikes) 次）：\(error.localizedDescription)")
-+                if strikes >= 3 { self.fail(error) }
++                if strikes >= 3 {
++                    if self.hasVideo() {
++                        self.markControlDown(reason: error.localizedDescription)
++                    } else {
++                        self.fail(error)
++                    }
++                }
 +            }
 +        }
 +        condition.lock()
@@ -859,6 +891,62 @@ index 0000000..ed4564c
 +        condition.unlock()
 +        timer.resume()
 +        log("\(dashboard) 心跳已启动（4 秒一次 0x70000000）")
++    }
++
++    /// 图像通道 5 秒没有成功送帧才重建会话：这是唯一真正会黑屏的情况。
++    private func startVideoWatchdog() {
++        let timer = DispatchSource.makeTimerSource(queue: scheduler)
++        timer.schedule(deadline: .now() + 1, repeating: 1)
++        timer.setEventHandler { [weak self] in
++            guard let self else { return }
++            self.condition.lock()
++            let alive = !self.closed && self.video != nil && self.mediaStarted
++            let since = ProcessInfo.processInfo.systemUptime - self.lastFrameAt
++            self.condition.unlock()
++            guard alive, since > 5 else { return }
++            self.log("\(self.dashboard) 图像通道 \(Int(since)) 秒无帧，重建会话")
++            self.fail(TailingError.timeout("图像通道断流 \(Int(since)) 秒"))
++        }
++        condition.lock()
++        if closed { condition.unlock(); timer.cancel(); timer.resume(); return }
++        timers.append(timer)
++        condition.unlock()
++        timer.resume()
++    }
++
++    private func hasVideo() -> Bool {
++        condition.lock(); defer { condition.unlock() }
++        return video != nil && !closed
++    }
++
++    /// 控制通道掉线但图像还在出：保持会话，等仪表回连 10922 后自动恢复。
++    private func markControlDown(reason: String) {
++        condition.lock()
++        let already = controlDown
++        controlDown = true
++        control = nil
++        heartbeatStrikes = 0
++        condition.unlock()
++        guard !already else { return }
++        log("\(dashboard) 控制通道掉线（\(reason)）：图像仍在出帧，保持会话不重建，等仪表回连 10922")
++        startControlRescue()
++    }
++
++    /// 控制掉线时每 5 秒补敲一次仪表：投屏中 10930 通常还关着（会被拒），
++    /// 一旦仪表重新开窗，它就会回连 10922，clientInfo 里把 controlDown 清掉即恢复。
++    private func startControlRescue() {
++        scheduler.asyncAfter(deadline: .now() + 5) { [weak self] in
++            guard let self else { return }
++            self.condition.lock()
++            let needed = self.controlDown && !self.closed
++            let attempt = self.controlRescueAttempts
++            self.controlRescueAttempts += 1
++            let target = self.targetIP
++            self.condition.unlock()
++            guard needed, attempt < 12 else { return }
++            self.knockOnce(target: target)
++            self.startControlRescue()
++        }
 +    }
 +
 +    // MARK: - 媒体面 10921
@@ -974,6 +1062,7 @@ index 0000000..ed4564c
 +            do {
 +                try socket.write(Self.framePayload(fallback))
 +                self.condition.lock()
++                self.lastFrameAt = ProcessInfo.processInfo.systemUptime
 +                self.answeredThrough = max(self.answeredThrough, generation)
 +                self.condition.unlock()
 +                self.log("\(self.dashboard) 拉帧空档，已重发上一帧 \(fallback.count) 字节保活")
@@ -1010,6 +1099,7 @@ index 0000000..ed4564c
 +        lastPayload = accessUnit
 +        answeredThrough = max(answeredThrough, generation)
 +        framesSent += 1
++        lastFrameAt = ProcessInfo.processInfo.systemUptime
 +        let count = framesSent
 +        condition.unlock()
 +        if count <= 5 || count % 300 == 0 {
@@ -1054,6 +1144,7 @@ index 0000000..ed4564c
 +        let activeTimers = timers
 +        timers.removeAll()
 +        video = nil
++        control = nil
 +        lastPayload = nil
 +        condition.broadcast()
 +        condition.unlock()
