@@ -139,10 +139,10 @@ index 9475053..524800f 100644
  	<key>UISupportedInterfaceOrientations</key>
 diff --git a/App/InstrumentVideoSession.swift b/App/InstrumentVideoSession.swift
 new file mode 100644
-index 0000000..04c54d8
+index 0000000..c7d05ed
 --- /dev/null
 +++ b/App/InstrumentVideoSession.swift
-@@ -0,0 +1,29 @@
+@@ -0,0 +1,37 @@
 +import Foundation
 +
 +/// 逐帧拉流式仪表视频会话（春风 MotoPlay、无极 VOGE 等 PXC 家族共用）。
@@ -162,10 +162,18 @@ index 0000000..04c54d8
 +    /// 送一帧 Annex-B H.264（含 4 字节起始码）。
 +    func sendH264(_ accessUnit: Data) throws
 +
++    /// 仪表拉帧但还没有新画面时回的空帧（按需实现的仪表才需要）。
++    func sendEmptyFrame() throws
++
 +    /// 链路/协议错误抛出，正常时静默返回。
 +    func checkHealth() throws
 +
 +    func close()
++}
++
++extension InstrumentVideoSession {
++    /// 默认不回空帧：VOGE 这类按帧拉流的仪表，空回会被当成会话异常。
++    func sendEmptyFrame() throws {}
 +}
 +
 +extension PxcConnection: InstrumentVideoSession {
